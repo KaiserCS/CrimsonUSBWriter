@@ -70,7 +70,7 @@ public Image latest (Cancellable cancel, Report report) throws Error {
     var release = new Release (text);
     var side = fetch (session, release.base_url + release.name + ".sha256", cancel);
     var expected = digest_line (small_text (side, cancel), release.name);
-    var image = new Image (release.name);
+    var image = new Image (release.name, release.total);
     for (int i = 0; i < release.files.length; i++) {
         var stream = fetch (session, release.base_url + release.files[i], cancel);
         image.append (stream, release.sizes[i], release.total, cancel, (phase, fraction) => {

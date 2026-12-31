@@ -5,6 +5,7 @@ class WriterWindow : Gtk.ApplicationWindow {
     private Gtk.Button local = Crimson.pill ("Choose ISO…");
     private Gtk.Button online = Crimson.pill ("Download latest");
     private Gtk.Button refresh = Crimson.pill ("Refresh");
+    private Gtk.Button unmount = Crimson.pill ("Unmount");
     private Gtk.Button review = Crimson.pill ("Review drive…", true);
     private Gtk.Button cancel = Crimson.pill ("Cancel");
     private Gtk.DropDown drives = new Gtk.DropDown (null, null);
@@ -19,6 +20,10 @@ class WriterWindow : Gtk.ApplicationWindow {
     private Cancellable? task;
     private bool demo;
     private uint inhibit_id;
+    private DBusConnection? bus;
+    private uint rescan_id;
+    private bool rescanning;
+    private bool stale;
 
     public WriterWindow (Gtk.Application app, bool sample) {
         Object (application: app, title: "USB Writer");
@@ -70,8 +75,12 @@ class WriterWindow : Gtk.ApplicationWindow {
         drives.hexpand = true;
         drives.update_property (Gtk.AccessibleProperty.LABEL, "USB drive", -1);
         row.append (drives);
+        row.append (unmount);
         row.append (refresh);
         second.append (row);
+        hint.wrap = true;
+        hint.wrap_mode = Pango.WrapMode.WORD_CHAR;
+        hint.max_width_chars = 55;
         second.append (hint);
         page.append (second);
         progress.visible = false;
@@ -93,6 +102,7 @@ class WriterWindow : Gtk.ApplicationWindow {
         local.clicked.connect (() => choose_iso.begin ());
         online.clicked.connect (() => prepare (null));
         refresh.clicked.connect (scan);
+        unmount.clicked.connect (unmount_selected);
         drives.notify["selected"].connect (update_buttons);
         review.clicked.connect (() => confirm.begin ());
         cancel.clicked.connect (() => {
@@ -110,10 +120,13 @@ class WriterWindow : Gtk.ApplicationWindow {
         if (demo) {
             source.label = "crimson-banner-26.12.7-x86_64.iso  ·  1.5 GB\nSHA-256 verified";
             drives.model = new Gtk.StringList ({ "Example USB  ·  16 GB  ·  /dev/sdX" });
-            hint.label = "Only unmounted, removable USB drives are listed.";
+            hint.label = "Only removable USB drives are listed.";
             status.label = "Preview only. No drives are accessed.";
             update_buttons ();
-        } else scan ();
+        } else {
+            scan ();
+            watch_drives.begin ();
+        }
     }
 
     private Target? selected () {
@@ -125,15 +138,21 @@ class WriterWindow : Gtk.ApplicationWindow {
         bool free = task == null && !demo;
         local.sensitive = online.sensitive = refresh.sensitive = free;
         drives.sensitive = free && targets.length > 0;
-        review.sensitive = free && image != null && image.digest != "" && selected () != null && selected ().size >= image.size;
+        var target = selected ();
+        review.sensitive = free && image != null && image.digest != "" && target != null &&
+                           target.blocker == "" && target.size >= image.size;
+        unmount.visible = target != null && target.mounts.length > 0;
+        unmount.sensitive = free;
         if (image == null) local.add_css_class ("accent"); else local.remove_css_class ("accent");
         manual.sensitive = free;
         cancel.visible = task != null;
         cancel.sensitive = task != null && !task.is_cancelled ();
         if (demo || task != null) return;
-        if (image != null && selected () != null && selected ().size < image.size)
+        if (target != null && target.blocker != "")
+            hint.label = target.blocker + (target.mounts.length > 0 ? " Unmount it to continue." : " Free it in Disks to continue.");
+        else if (image != null && target != null && target.size < image.size)
             hint.label = "Too small. Choose a drive with at least %s bytes.".printf (image.size.to_string ());
-        else hint.label = "Only unmounted, removable USB drives are listed. Unmount partitions in Disks and refresh.";
+        else hint.label = "Only removable USB drives are listed.";
     }
 
     private Cancellable start (string message) {
@@ -151,10 +170,12 @@ class WriterWindow : Gtk.ApplicationWindow {
         status.label = message;
         progress.visible = false;
         update_buttons ();
+        if (stale) schedule_rescan ();
     }
 
     private void scan () {
         if (demo || task != null) return;
+        stale = false;
         var job = start ("Checking USB drives…");
         new Thread<void*> ("scan", () => {
             GenericArray<Target>? result = null;
@@ -162,12 +183,97 @@ class WriterWindow : Gtk.ApplicationWindow {
             try { result = discover (job); }
             catch (Error e) { message = "Cannot list drives. Check UDisks2. " + e.message; }
             Idle.add (() => {
-                targets = result ?? new GenericArray<Target> ();
-                var names = new Gtk.StringList (null);
-                names.append (targets.length == 0 ? "No available USB drives" : "Select a USB drive");
-                foreach (var target in targets) names.append (target.label ());
-                drives.model = names;
-                drives.selected = 0;
+                show_targets (result ?? new GenericArray<Target> ());
+                finish (message);
+                return Source.REMOVE;
+            });
+            return null;
+        });
+    }
+
+    // Keep the selection while the same physical drive is still there.
+    private void show_targets (GenericArray<Target> found) {
+        bool changed = drives.model == null || found.length != targets.length;
+        for (uint i = 0; !changed && i < found.length; i++)
+            changed = !found[i].same (targets[i]) || found[i].blocker != targets[i].blocker;
+        if (!changed) return;
+        var previous = selected ();
+        uint index = 0;
+        var names = new Gtk.StringList (null);
+        names.append (found.length == 0 ? "No available USB drives" : "Select a USB drive");
+        for (uint i = 0; i < found.length; i++) {
+            names.append (found[i].entry ());
+            if (previous != null && previous.same (found[i])) index = i + 1;
+        }
+        targets = found;
+        drives.model = names;
+        drives.selected = index;
+        update_buttons ();
+    }
+
+    // Follow drives as they're plugged in, removed, mounted and unmounted.
+    private async void watch_drives () {
+        try { bus = yield Bus.get (BusType.SYSTEM); }
+        catch (Error e) { return; }     // scan () reports this. Refresh still works.
+        const string UDISKS = "org.freedesktop.UDisks2";
+        const string MANAGER = "org.freedesktop.DBus.ObjectManager";
+        foreach (var name in new string[] { "InterfacesAdded", "InterfacesRemoved" })
+            bus.signal_subscribe (UDISKS, MANAGER, name, "/org/freedesktop/UDisks2", null, DBusSignalFlags.NONE,
+                () => schedule_rescan ());
+        foreach (var name in new string[] { ".Filesystem", ".Block", ".Encrypted", ".Drive" })
+            bus.signal_subscribe (UDISKS, "org.freedesktop.DBus.Properties", "PropertiesChanged", null, UDISKS + name,
+                DBusSignalFlags.NONE, () => schedule_rescan ());
+    }
+
+    // Plugging in one stick sends many signals. Look once they've settled.
+    private void schedule_rescan () {
+        stale = true;
+        if (task != null || rescanning || rescan_id != 0) return;   // finish () or rescan () picks it up
+        rescan_id = Timeout.add (400, () => {
+            rescan_id = 0;
+            rescan ();
+            return Source.REMOVE;
+        });
+    }
+
+    // Unlike scan (), leaves the status message and controls alone.
+    private void rescan () {
+        if (task != null || rescanning) return;
+        rescanning = true;
+        stale = false;
+        new Thread<void*> ("rescan", () => {
+            GenericArray<Target>? result = null;
+            try { result = discover (new Cancellable ()); }
+            catch (Error e) { debug ("Drive update: %s", e.message); }
+            Idle.add (() => {
+                rescanning = false;
+                if (task != null) stale = true;
+                else {
+                    if (result != null) show_targets (result);
+                    if (stale) schedule_rescan ();
+                }
+                return Source.REMOVE;
+            });
+            return null;
+        });
+    }
+
+    private void unmount_selected () {
+        var target = selected ();
+        if (demo || task != null || target == null || target.mounts.length == 0) return;
+        var job = start ("Unmounting. Leave the drive connected…");
+        new Thread<void*> ("unmount", () => {
+            GenericArray<Target>? result = null;
+            string message = "Drive unmounted. Writing replaces all partitions on the selected drive.";
+            try { target.unmount (job); }
+            catch (Error e) {
+                DBusError.strip_remote_error (e);
+                message = job.is_cancelled () ? "Stopped waiting for the drive to unmount." : "Cannot unmount the drive. " + e.message;
+            }
+            try { result = discover (new Cancellable ()); }
+            catch (Error e) { debug ("Drive update: %s", e.message); }
+            Idle.add (() => {
+                if (result != null) show_targets (result);
                 finish (message);
                 return Source.REMOVE;
             });
@@ -252,17 +358,26 @@ class WriterWindow : Gtk.ApplicationWindow {
         if (!review.sensitive || demo) return;
         var target = selected ();
         var iso = image;
-        if (target == null || iso == null || iso.digest == "" || target.size < iso.size) return;
+        if (target == null || iso == null || iso.digest == "" || target.blocker != "" || target.size < iso.size) return;
         string warning = "%s\n\nAll files and partitions on this drive will be lost. Back up anything you need first.\n\nImage: %s".printf (target.label (), iso.name + (iso.edition == null ? "" : "\n" + iso.edition));
         if ((yield Crimson.ask (this, "Erase this USB drive?", warning, { "Cancel", "Erase and write" }, 0, 1, true)) != 1) return;
-        if (task != null || selected () != target || image != iso) return;
+        if (task != null || image != iso) return;
+        // The list may have been updated while the question was open.
+        var current = selected ();
+        if (current == null || !current.same (target) || current.blocker != "") {
+            status.label = "The USB drive changed. Nothing was written. Check it and try again.";
+            return;
+        }
         inhibit_id = application.inhibit (this, Gtk.ApplicationInhibitFlags.SUSPEND, "Writing an installer USB");
         var job = start ("Requesting exclusive access…");
         new Thread<void*> ("write", () => {
             string result = "USB verified. Safely eject it before unplugging, then boot from USB.";
-            try { target.write_image (iso, job, report); }
+            bool started = false;
+            try { target.write_image (iso, job, report, ref started); }
             catch (Error e) {
-                result = (job.is_cancelled () ? "Cancelled." : e.message) + " The drive may be incomplete. Do not boot it.";
+                DBusError.strip_remote_error (e);
+                result = (job.is_cancelled () ? "Cancelled." : e.message) +
+                         (started ? " The drive may be incomplete. Do not boot it." : " Nothing was written.");
             }
             Idle.add (() => {
                 drives.selected = 0;
