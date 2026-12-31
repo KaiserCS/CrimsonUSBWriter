@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/org/redstaros/crimson-gtk">
+    <file>base.css</file>
+    <file>deck.css</file>
+    <file>glass.css</file>
+    <file>glass-menus.css</file>
+    <file>keys.css</file>
+    <file>touch.css</file>
+    <file>base-gtk3.css</file>
+    <file>filechooser.css</file>
+    <file>dark-surfaces.css</file>
+    <file>popovers.css</file>
+    <file>dark.css</file>
+    <file>light.css</file>
+  </gresource>
+</gresources>

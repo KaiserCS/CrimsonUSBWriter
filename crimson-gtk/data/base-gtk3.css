@@ -1,0 +1,130 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+   Crimson Banner's look for GTK 3 programs (Firefox, GIMP, older GNOME and Xfce programs): the same tokens and the
+   same shapes as base.css, in what GTK 3's style sheets can say (no CSS variables, no letter spacing). It comes
+   after GTK 3's own Adwaita, so anything not restyled here still looks right. */
+
+@define-color theme_selected_bg_color @accent;
+@define-color theme_selected_fg_color #FFFFFF;
+@define-color selected_bg_color @accent;
+@define-color theme_bg_color @backdrop_bottom;
+@define-color theme_fg_color @fg;
+
+window.background, dialog.background { background-image: linear-gradient(to bottom, @backdrop_top, @backdrop_bottom); }
+window.background, dialog.background, .background { background-color: @backdrop_bottom; color: @fg; }
+*:selected, selection, *:selected:focus { background-color: alpha(@accent, 0.40); color: @fg; }
+
+button {
+  background-image: none;
+  background-color: @button;
+  border: 1px solid @button_border;
+  border-radius: 8px;
+  padding: 7px 14px;
+  color: @fg;
+  box-shadow: none;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+}
+button:hover { background-color: @hover; }
+button:active { background-color: @card; }
+button:checked { background-color: @accent_soft; border-color: @accent; color: @accent_text; }
+/* the main action, also where GTK 3's Adwaita is more specific (a dialog's header bar: Firefox's Open) */
+button.suggested-action, headerbar button.suggested-action, .titlebar button.suggested-action,
+button.suggested-action:backdrop, headerbar button.suggested-action:backdrop, .titlebar button.suggested-action:backdrop {
+  background-image: none; background-color: @accent; border-color: transparent; color: #FFFFFF; box-shadow: none;
+}
+button.suggested-action:hover, headerbar button.suggested-action:hover, .titlebar button.suggested-action:hover { background-color: shade(@accent, 1.08); }
+button:disabled { opacity: 0.45; }
+button.destructive-action, headerbar button.destructive-action, .titlebar button.destructive-action {
+  background-image: none; background-color: @danger; border-color: transparent; color: #FFFFFF; box-shadow: none;
+}
+button.flat { background-color: transparent; border-color: transparent; }
+button.flat:hover { background-color: @hover; }
+
+entry, spinbutton:not(.vertical) {
+  background-image: none;
+  background-color: @field;
+  border: 1px solid @entry_border;
+  border-radius: 8px;
+  color: @fg;
+  box-shadow: none;
+}
+entry:focus { border-color: @accent; box-shadow: inset 0 0 0 1px alpha(@accent, 0.5); }
+
+headerbar, .titlebar {
+  background-image: none;
+  background-color: @backdrop_top;
+  border-bottom: 1px solid @rule;
+  box-shadow: none;
+  color: @fg;
+}
+headerbar:backdrop, .titlebar:backdrop { background-color: @backdrop_bottom; }
+
+popover {
+  background-color: @menu;
+  border: 1px solid @border;
+  border-radius: 12px;
+  color: @fg;
+}
+/* GTK 3's menus are windows of their own, square on X11: no rounding, or the corners show black */
+menu, .menu, .context-menu { background-color: @menu; border: 1px solid @border; border-radius: 0; color: @fg; }
+
+/* the menu bar and toolbars: the window's own graphite, not GTK's lighter grey */
+menubar, .menubar, toolbar, .toolbar, .primary-toolbar, .inline-toolbar {
+  background-image: none;
+  background-color: @backdrop_top;
+  border-color: @rule;
+  color: @fg;
+}
+/* the open menu-bar item: an accent bar under it, as a chosen tab (GTK 3's Adwaita draws it blue) */
+menubar > menuitem:hover, .menubar > menuitem:hover, menubar > menuitem:active {
+  box-shadow: inset 0 -3px @accent;
+  color: @fg;
+}
+menubar > menuitem:hover label, menubar > menuitem:active label { color: @fg; }
+menu menuitem:hover, .menu menuitem:hover, .context-menu menuitem:hover { background-color: @hover; color: @fg; }
+menu menuitem:hover label, menu menuitem:hover accelerator { color: @fg; }
+/* a field's icon (a search field's magnifier) stays quiet, focused or not */
+entry image, entry:focus image, entry image.left, entry image.right, entry:focus image.left { color: @muted; }
+menu menuitem:hover, .menu menuitem:hover, popover modelbutton:hover { background-color: @hover; color: @fg; }
+tooltip, tooltip.background { background-color: @menu; color: @fg; border-radius: 8px; }
+
+switch { background-image: none; background-color: @button_border; border: none; border-radius: 999px; }
+switch:checked { background-color: @accent; }
+switch slider { background-image: none; background-color: #FFFFFF; border: none; border-radius: 999px; box-shadow: none; }
+check:checked, radio:checked { background-image: none; background-color: @accent; border-color: @accent; color: #FFFFFF; }
+scale trough, progressbar trough { background-image: none; background-color: @field; border: none; border-radius: 999px; }
+scale highlight, progressbar progress { background-image: none; background-color: @accent; border: none; border-radius: 999px; }
+scale slider { background-image: none; background-color: #FFFFFF; border: none; }
+
+notebook > header tab:checked { box-shadow: inset 0 -3px @accent; }
+/* the chosen row: the soft accent wash, focused or not (GTK 3's Adwaita colours them blue, more specifically) */
+.view:selected, .view:selected:focus, .view text:selected, .view text:selected:focus,
+treeview.view:selected, treeview.view:selected:focus, treeview.view:selected:backdrop,
+iconview:selected, iconview:selected:focus, flowbox flowboxchild:selected,
+row:selected, row:selected:focus, list row:selected, list row:selected:focus, placessidebar row:selected,
+label selection, entry selection, textview text selection {
+  background-color: @accent_soft;
+  color: @fg;
+}
+/* selected text where it has focus: Firefox takes its highlight in pages from these */
+.view text selection:focus, textview text selection:focus, entry selection:focus, label:focus selection,
+flowbox flowboxchild selection:focus, iconview text selection:focus, spinbutton:not(.vertical) selection:focus,
+.view text selection, entry selection, label selection {
+  background-color: alpha(@accent, 0.45);
+  color: @fg;
+}
+treeview.view:selected:focus, row:selected:focus, .view:selected:focus { box-shadow: inset 3px 0 @accent; }
+separator { background-color: @border; }
+
+/* Raised title keys in 32px slots on a 38px bar. */
+button.titlebutton {
+  min-width: 28px; min-height: 22px; padding: 0; margin: 8px 2px;
+  border: none; border-radius: 6px; color: @fg;
+  background-color: mix(@backdrop_top, @fg, 0.08);
+  background-image: linear-gradient(to bottom, rgba(255,255,255,0.22), transparent 55%, rgba(0,0,0,0.12));
+  box-shadow: inset 0 1px rgba(255,255,255,0.25), 0 0 0 1px rgba(0,0,0,0.38), 0 2px 2px rgba(0,0,0,0.28);
+}
+button.titlebutton:hover { background-color: shade(mix(@backdrop_top, @fg, 0.08), 1.16); }
+button.titlebutton.close:hover { background-color: @danger; color: white; }
+button.titlebutton:active { background-image: none; box-shadow: inset 0 2px 4px rgba(0,0,0,0.4); }
+headerbar, .titlebar { min-height: 38px; padding: 0 6px; }

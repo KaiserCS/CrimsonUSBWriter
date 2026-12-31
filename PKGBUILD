@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run makepkg from the root of the USB Writer checkout.
+pkgname=crimson-usb-writer
+pkgver=0.1.1
+pkgrel=1
+pkgdesc='Create and verify Crimson Banner OS installer USB drives'
+arch=(x86_64)
+url='https://github.com/KaiserCS/CrimsonUSBWriter'
+license=(GPL-3.0-or-later)
+depends=(glibc glib2 gtk4 librsvg json-glib libsoup3 udisks2)
+makedepends=(vala meson ninja)
+
+build() {
+    meson setup build "$startdir" --prefix=/usr --buildtype=release
+    meson compile -C build
+}
+check() {
+    meson test -C build --print-errorlogs
+}
+package() {
+    DESTDIR="$pkgdir" meson install -C build --no-rebuild
+}
