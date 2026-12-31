@@ -72,7 +72,9 @@ micromamba create -p ./gtk-windows --platform win-64 -c conda-forge \
 windows/build.sh ./gtk-windows/Library build-windows
 ```
 
-This creates a portable zip and a setup program in `build-windows`. The tests are
+This creates a portable zip and a setup program in `build-windows`. Both contain
+the bundled libraries' licences and source links in `licenses`, listed in
+`THIRD-PARTY.txt`. The build stops if a library's licence can't be found. The tests are
 `writer-test.exe` and `disk-test.exe` in `build-windows/meson`. Run them from the
 unpacked app folder so they find its libraries.
 
