@@ -1,16 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 namespace Writer {
 public delegate void Report (string phase, double fraction);
-[CCode (cname = "writer_reserve")]
-private extern int reserve_space (int fd, int64 size);
 
-private void write_all (int fd, uint8[] buffer, int length) throws Error {
-    int offset = 0;
-    while (offset < length) {
-        ssize_t n = Posix.write (fd, (uint8*) buffer + offset, length - offset);
-        if (n < 0 && Posix.errno == Posix.EINTR) continue;
-        if (n <= 0) throw new IOError.FAILED ("Write failed: %s", Posix.strerror (Posix.errno));
-        offset += (int) n;
+// Files and drives, implemented in linux.c and windows/platform.c. A handle is a
+// file descriptor on Linux and a HANDLE on Windows, whose values fit in 32 bits.
+[CCode (cprefix = "writer_", lower_case_cprefix = "writer_")]
+namespace Platform {
+    public enum Space { OK, FULL, UNSUPPORTED, FAILED }
+    public extern int stage (string dir);
+    public extern Space reserve (int handle, int64 size);
+    public extern int64 read_at (int handle, [CCode (array_length_type = "gsize")] uint8[] buffer, int64 offset);
+    public extern int64 write_at (int handle, [CCode (array_length_type = "gsize")] uint8[] buffer, int64 offset);
+    public extern bool flush (int handle);
+    public extern void close (int handle);
+    public extern string last_error ();
+}
+
+private void write_all (int handle, uint8[] buffer, int64 offset) throws Error {
+    int done = 0;
+    while (done < buffer.length) {
+        int64 n = Platform.write_at (handle, buffer[done:buffer.length], offset + done);
+        if (n <= 0) throw new IOError.FAILED ("Write failed: %s", Platform.last_error ());
+        done += (int) n;
     }
 }
 
@@ -44,38 +55,39 @@ public class Image : Object {
     public string calculated { get; private set; default = ""; }
     public string? edition { get; private set; }
     public int64 size { get; private set; }
-    public const int64 MAX_SIZE = 16L * 1024 * 1024 * 1024;
+    public const int64 MAX_SIZE = 16LL * 1024 * 1024 * 1024;
 
     public Image (string name, int64 total) throws Error {
         this.name = name;
         if (total <= 0 || total > MAX_SIZE) throw new IOError.INVALID_DATA ("Invalid image size. The limit is 16 GiB.");
-        var dir = Path.build_filename (Environment.get_user_cache_dir (), "crimson-usb-writer");
+#if WINDOWS
+        string base_dir = Environment.get_user_data_dir ();     // the cache folder there is Internet Explorer's
+#else
+        string base_dir = Environment.get_user_cache_dir ();
+#endif
+        var dir = Path.build_filename (base_dir, "crimson-usb-writer");
         if (DirUtils.create_with_parents (dir, 0700) != 0) throw new IOError.FAILED ("Cannot create the image cache.");
-        string path = Path.build_filename (dir, "image-XXXXXX");
-        fd = FileUtils.mkstemp (path);
-        if (fd >= 0) Posix.fcntl (fd, Posix.F_SETFD, Posix.FD_CLOEXEC);
-        if (fd < 0 || FileUtils.unlink (path) != 0) throw new IOError.FAILED ("Cannot create temporary image.");
+        fd = Platform.stage (dir);
+        if (fd == -1) throw new IOError.FAILED ("Cannot create temporary image: %s", Platform.last_error ());
         reserve (dir, total);
     }
 
     // Fail before a long copy or download instead of partway through it.
     private void reserve (string dir, int64 total) throws Error {
-        int code = reserve_space (fd, total);
-        if (code == 0) return;
+        var space = Platform.reserve (fd, total);
+        if (space == Platform.Space.OK) return;
+        string reason = Platform.last_error ();
         uint64 available = File.new_for_path (dir).query_filesystem_info (FileAttribute.FILESYSTEM_FREE)
             .get_attribute_uint64 (FileAttribute.FILESYSTEM_FREE);
         // Some filesystems cannot reserve space, so compare the free space instead.
-        if (code == Posix.EOPNOTSUPP || code == Posix.ENOSYS) {
-            if (available >= total) return;
-            code = Posix.ENOSPC;
-        }
-        if (code == Posix.ENOSPC)
+        if (space == Platform.Space.UNSUPPORTED && available >= total) return;
+        if (space != Platform.Space.FAILED)
             throw new IOError.NO_SPACE ("Not enough space in %s. The image needs %s and %s is free.",
                 Filename.display_name (dir), format_size (total), format_size (available));
-        throw new IOError.FAILED ("Cannot reserve %s in %s: %s", format_size (total), Filename.display_name (dir), Posix.strerror (code));
+        throw new IOError.FAILED ("Cannot reserve %s in %s: %s", format_size (total), Filename.display_name (dir), reason);
     }
 
-    ~Image () { if (fd >= 0) Posix.close (fd); }
+    ~Image () { if (fd != -1) Platform.close (fd); }
 
     public static Image local (string path, Cancellable cancel, Report report) throws Error {
         var file = File.new_for_path (path);
@@ -107,7 +119,7 @@ public class Image : Object {
             cancel.set_error_if_cancelled ();
             var n = (int) source.read (bytes[0:(int) int64.min (remaining, bytes.length)], cancel);
             if (n == 0) throw new IOError.INVALID_DATA ("Incomplete ISO.");
-            write_all (fd, bytes, n);
+            write_all (fd, bytes[0:n], size);
             hash.update (bytes, n);
             size += n;
             remaining -= n;
@@ -117,9 +129,9 @@ public class Image : Object {
 
     public void finish (string? expected) throws Error {
         uint8[] header = new uint8[32774];
-        if (size % 512 != 0 || Posix.pread (fd, header, header.length, 0) != header.length ||
+        if (size % 512 != 0 || Platform.read_at (fd, header, 0) != header.length ||
             header[510] != 0x55 || header[511] != 0xaa ||
-            Posix.memcmp ((uint8*) header + 32769, "CD001", 5) != 0)
+            Memory.cmp ((uint8*) header + 32769, "CD001", 5) != 0)
             throw new IOError.INVALID_DATA ("Expected a hybrid bootable ISO image.");
         calculated = hash.get_string ();
         // Stable and development images can have identical filenames.
@@ -145,21 +157,18 @@ public class Image : Object {
     // `started` becomes true just before the first byte is written to the target.
     public void transfer (int target, uint64 capacity, Cancellable cancel, Report report, ref bool started) throws Error {
         if (digest == "" || capacity < size) throw new IOError.INVALID_DATA ("Unverified image or insufficient space.");
-        if (Posix.lseek (fd, 0, Posix.SEEK_SET) < 0 || Posix.lseek (target, 0, Posix.SEEK_SET) < 0)
-            throw new IOError.FAILED ("Cannot seek to the start of the image or drive.");
         var bytes = new uint8[1024 * 1024];
         for (int64 done = 0; done < size;) {
             cancel.set_error_if_cancelled ();
-            int n = (int) Posix.read (fd, bytes, (size_t) int64.min (bytes.length, size - done));
+            int n = (int) Platform.read_at (fd, bytes[0:(int) int64.min (bytes.length, size - done)], done);
             if (n <= 0) throw new IOError.FAILED ("Cannot read the staged image.");
             started = true;
-            write_all (target, bytes, n);
+            write_all (target, bytes[0:n], done);
             done += n;
             report ("Writing USB", (double) done / size);
         }
         report ("Flushing writes", 1);
-        if (Posix.fsync (target) != 0) throw new IOError.FAILED ("Could not flush the USB drive.");
-        Posix.posix_fadvise (target, 0, 0, Posix.POSIX_FADV_DONTNEED);
+        if (!Platform.flush (target)) throw new IOError.FAILED ("Could not flush the USB drive: %s", Platform.last_error ());
         verify (target, cancel, report);
     }
 
@@ -168,7 +177,7 @@ public class Image : Object {
         var bytes = new uint8[1024 * 1024];
         for (int64 done = 0; done < size;) {
             cancel.set_error_if_cancelled ();
-            int n = (int) Posix.pread (target, bytes, (size_t) int64.min (bytes.length, size - done), (Posix.off_t) done);
+            int n = (int) Platform.read_at (target, bytes[0:(int) int64.min (bytes.length, size - done)], done);
             if (n <= 0) throw new IOError.FAILED ("Could not read back the USB drive.");
             check.update (bytes, n);
             done += n;

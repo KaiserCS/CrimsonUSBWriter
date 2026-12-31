@@ -51,6 +51,31 @@ unavailable, run `./Crimson-USB-Writer-0.1.1-x86_64.AppImage --appimage-extract-
    Cancellation or failure after writing starts can leave the drive unusable.
    Recreate the installer from the beginning before attempting to boot it.
 
+## Windows (experimental)
+
+The Windows version needs 64-bit Windows 10 or later and asks for administrator
+rights, because Windows requires them to write to a whole drive. It lists
+removable USB drives by model, capacity and drive letter, and never the disk
+Windows runs from. Instead of an **Unmount** step, it locks the drive's volumes
+when writing starts and stops if another program is using them.
+
+**It has only been run in Wine, against pretend disks.** Writing to a real drive
+on Windows has not been tested. The installer is not code signed, so Windows
+will warn about an unknown publisher.
+
+Build it on Linux with the tools below plus the MinGW-w64 x86_64 GCC, NSIS,
+Python 3 and Windows builds of the libraries. One source for those is conda-forge:
+
+```sh
+micromamba create -p ./gtk-windows --platform win-64 -c conda-forge \
+  gtk4 json-glib libsoup glib-networking librsvg
+windows/build.sh ./gtk-windows/Library build-windows
+```
+
+This creates a portable zip and a setup program in `build-windows`. The tests are
+`writer-test.exe` and `disk-test.exe` in `build-windows/meson`. Run them from the
+unpacked app folder so they find its libraries.
+
 ## Build and test
 
 Use a recent Linux system with GTK 4.14+, GLib/GIO, JSON-GLib, libsoup 3,
