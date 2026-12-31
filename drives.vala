@@ -12,14 +12,17 @@ public class Target : Object {
     public uint64 size;
     public uint64 number;
     public uint64 sequence;
+    public string blocker = "";
+    public GenericArray<string> mounts = new GenericArray<string> ();
     public string label () { return "%s · %s · %s".printf (model, format_size (size), device); }
+    public string entry () { return blocker == "" ? label () : label () + " · In use"; }
 
     public bool same (Target other) {
         return sequence != 0 && sequence == other.sequence && number == other.number && size == other.size &&
                path == other.path && device == other.device && model == other.model;
     }
 
-    public void write_image (Image image, Cancellable cancel, Report report) throws Error {
+    public void write_image (Image image, Cancellable cancel, Report report, ref bool started) throws Error {
         if (image.size > size || image.digest == "") throw new IOError.INVALID_DATA ("Select a verified image and a larger drive.");
         require_present (cancel);
         var bus = Bus.get_sync (BusType.SYSTEM, cancel);
@@ -36,15 +39,32 @@ public class Target : Object {
             require_present (cancel);
             if (!matches_fd (fd, number, sequence, size))
                 throw new IOError.FAILED ("The USB drive changed. Refresh and select it again.");
-            image.transfer (fd, size, cancel, report);
+            image.transfer (fd, size, cancel, report, ref started);
         } finally {
             Posix.close (fd);
         }
     }
 
     private void require_present (Cancellable cancel) throws Error {
-        foreach (var current in discover (cancel)) if (same (current)) return;
-        throw new IOError.FAILED ("The selected USB drive is gone, changed or in use. Unmount it and refresh.");
+        var current = find (cancel);
+        if (current.blocker != "") throw new IOError.BUSY ("The selected USB drive is in use. " + current.blocker);
+    }
+
+    private Target find (Cancellable cancel) throws Error {
+        foreach (var current in discover (cancel)) if (same (current)) return current;
+        throw new IOError.FAILED ("The selected USB drive is gone or changed. Select it again.");
+    }
+
+    // Never forces: UDisks refuses while files on the drive are open.
+    public void unmount (Cancellable cancel) throws Error {
+        var current = find (cancel);
+        var bus = Bus.get_sync (BusType.SYSTEM, cancel);
+        foreach (var mount in current.mounts) {
+            var opts = new VariantBuilder (VariantType.VARDICT);
+            // No timeout: unmounting first flushes pending writes to the stick.
+            bus.call_sync (SERVICE, mount, SERVICE + ".Filesystem", "Unmount", new Variant ("(@a{sv})", opts.end ()),
+                null, DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, int.MAX, cancel);
+        }
     }
 }
 
@@ -61,25 +81,37 @@ public bool eligible (Variant drive, Variant block) {
            block.lookup_value ("HintIgnore", VariantType.BOOLEAN)?.get_boolean () == false;
 }
 
-// Skip every drive with a mounted filesystem, swap or unlocked encryption.
+// Explain why a drive can't be written: a mounted filesystem, swap or unlocked
+// encryption. Empty means free. `mounts` gets one entry per mount point, and only
+// when unmounting them is enough to free the drive.
 // The kernel's exclusive open also covers holders outside this mount namespace.
-public bool busy (Variant objects, string owner) {
+public string busy (Variant objects, string owner, GenericArray<string>? mounts = null) {
     var it = objects.iterator ();
     string path;
     Variant info;
+    string mounted = "", other = "";
+    var found = new GenericArray<string> ();
     while (it.next ("{o@a{sa{sv}}}", out path, out info)) {
         var block = iface (info, "Block");
         if (block == null || block.lookup_value ("Drive", VariantType.OBJECT_PATH)?.get_string () != owner) continue;
         var fs = iface (info, "Filesystem");
         if (fs != null) {
             var points = fs.lookup_value ("MountPoints", new VariantType ("aay"));
-            if (points == null || points.n_children () != 0) return true;
+            if (points == null) other = "Its mount status is unknown.";
+            else for (size_t i = 0; i < points.n_children (); i++) {
+                if (mounted == "")
+                    mounted = "Mounted at %s.".printf (Filename.display_name (points.get_child_value (i).get_bytestring ()));
+                found.add (path);
+            }
         }
-        if (iface (info, "Swapspace") != null) return true;
+        if (iface (info, "Swapspace") != null) other = "It contains swap space.";
         var crypt = iface (info, "Encrypted");
-        if (crypt != null && crypt.lookup_value ("CleartextDevice", VariantType.OBJECT_PATH)?.get_string () != "/") return true;
+        if (crypt != null && crypt.lookup_value ("CleartextDevice", VariantType.OBJECT_PATH)?.get_string () != "/")
+            other = "It has an unlocked encrypted volume.";
     }
-    return false;
+    if (other != "") return other;
+    if (mounts != null) foreach (var mount in found) mounts.add (mount);
+    return mounted;
 }
 
 private string attribute (string disk, string key) throws Error {
@@ -105,8 +137,9 @@ public GenericArray<Target> discover (Cancellable cancel) throws Error {
         var all = objects.lookup_value (owner, null);
         if (all == null) continue;
         var drive = iface (all, "Drive");
-        if (drive == null || !eligible (drive, block) || busy (objects, owner)) continue;
+        if (drive == null || !eligible (drive, block)) continue;
         var t = new Target ();
+        t.blocker = busy (objects, owner, t.mounts);
         t.path = path;
         var device = block.lookup_value ("Device", VariantType.BYTESTRING);
         var number = block.lookup_value ("DeviceNumber", VariantType.UINT64);

@@ -10,14 +10,17 @@ private void round_trip (Writer.Image image) throws Error {
     try {
         assert (!matches_fd (fd, 1, 1, image.size));
         var job = new Cancellable ();
-        try { image.transfer (fd, image.size - 1, job, quiet); assert_not_reached (); }
+        bool started = false;
+        try { image.transfer (fd, image.size - 1, job, quiet, ref started); assert_not_reached (); }
         catch (IOError.INVALID_DATA e) {}
         var stopped = new Cancellable ();
         stopped.cancel ();
-        try { image.transfer (fd, image.size, stopped, quiet); assert_not_reached (); }
+        try { image.transfer (fd, image.size, stopped, quiet, ref started); assert_not_reached (); }
         catch (IOError.CANCELLED e) {}
         assert (Posix.lseek (fd, 0, Posix.SEEK_END) == 0);
-        image.transfer (fd, image.size, job, quiet);
+        assert (!started);
+        image.transfer (fd, image.size, job, quiet, ref started);
+        assert (started);
         assert (Posix.lseek (fd, 0, Posix.SEEK_END) == image.size);
         assert (Posix.pwrite (fd, "x", 1, 510) == 1);
         try { image.verify (fd, job, quiet); assert_not_reached (); }
@@ -36,11 +39,16 @@ private void images () throws Error {
     var file = Path.build_filename (dir, "test.iso");
     var side = file + ".sha256";
     var job = new Cancellable ();
+    foreach (int64 size in new int64[] { 0, Writer.Image.MAX_SIZE + 1 }) {
+        try { new Writer.Image ("bad.iso", size); assert_not_reached (); }
+        catch (IOError.INVALID_DATA e) {}
+    }
     try {
         FileUtils.set_data (file, bytes);
         var alone = Writer.Image.local (file, job, quiet);
         assert (alone.calculated == sum && alone.digest == "");
-        try { alone.transfer (-1, alone.size, job, quiet); assert_not_reached (); }
+        bool started = false;
+        try { alone.transfer (-1, alone.size, job, quiet, ref started); assert_not_reached (); }
         catch (IOError.INVALID_DATA e) {}
         try { alone.check_digest (sum.substring (1)); assert_not_reached (); }
         catch (IOError.INVALID_DATA e) {}
@@ -96,7 +104,19 @@ private void safeguards () throws Error {
     assert (!eligible (props ("{'ConnectionBus': <'sata'>, 'MediaAvailable': <true>, 'Optical': <false>}"), props (flags)));
     var mounted = Variant.parse (new VariantType ("a{oa{sa{sv}}}"),
         "{'/part': {'org.freedesktop.UDisks2.Block': {'Drive': <objectpath '/disk'>}, 'org.freedesktop.UDisks2.Filesystem': {'MountPoints': <[b'/home']>}}}", null, null);
-    assert (busy (mounted, "/disk") && !busy (mounted, "/other"));
+    var mounts = new GenericArray<string> ();
+    assert (busy (mounted, "/disk", mounts) == "Mounted at /home." && busy (mounted, "/other") == "");
+    assert (mounts.length == 1 && mounts[0] == "/part");
+    // Unmounting isn't enough for these, so it must not be offered.
+    foreach (var extra in new string[] { "Swapspace': {}", "Encrypted': {'CleartextDevice': <objectpath '/clear'>}" }) {
+        var held = Variant.parse (new VariantType ("a{oa{sa{sv}}}"), mounted.print (false).replace ("}}}",
+            "}}, '/held': {'org.freedesktop.UDisks2.Block': {'Drive': <objectpath '/disk'>}, 'org.freedesktop.UDisks2." + extra + "}}"), null, null);
+        mounts = new GenericArray<string> ();
+        assert (busy (held, "/disk", mounts) != "" && mounts.length == 0);
+    }
+    var locked = Variant.parse (new VariantType ("a{oa{sa{sv}}}"),
+        "{'/part': {'org.freedesktop.UDisks2.Block': {'Drive': <objectpath '/disk'>}, 'org.freedesktop.UDisks2.Encrypted': {'CleartextDevice': <objectpath '/'>}}}", null, null);
+    assert (busy (locked, "/disk") == "");
     var a = new Target ();
     a.sequence = 2; a.path = "/disk"; a.device = "/dev/sdz"; a.model = "USB"; a.size = 124; a.number = 10;
     var b = new Target ();
@@ -112,7 +132,8 @@ int main (string[] args) {
         releases ();
         images ();
         if (args.length == 2 && args[1] == "--scan") {
-            print ("Eligible USB drives: %u\n", discover (new Cancellable ()).length);
+            foreach (var target in discover (new Cancellable ()))
+                print ("%s %s\n", target.label (), target.blocker);
         } else if (args.length == 2) {
             var cancel = new Cancellable ();
             var image = args[1] == "--latest" ? latest (cancel, quiet) : Writer.Image.local (args[1], cancel, quiet);

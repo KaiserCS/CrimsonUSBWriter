@@ -33,12 +33,15 @@ unavailable, run `./Crimson-USB-Writer-0.1.1-x86_64.AppImage --appimage-extract-
    who published the image. The app checks the hybrid boot and ISO markers,
    not whether a particular computer can boot the image.
 3. Leave enough free space in your user cache for one copy of the ISO. The
+   app reserves this space before copying or downloading. The
    verified copy lives in an unlinked temporary file until you replace the
    image or close the app. Images larger than 16 GiB are rejected.
-4. Back up the target and disconnect unrelated removable drives. Unmount
-   all partitions on the intended stick in Disks, leaving the stick connected.
-   Press **Refresh**, then select the drive by model, capacity and device path.
-   Fixed USB disks, mounted or busy media and internal drives are excluded.
+4. Back up the target and disconnect unrelated removable drives. Select the
+   drive by model, capacity and device path. The list follows drives as they
+   are connected and removed. A drive marked **In use** cannot be written.
+   If it is mounted, press **Unmount** and leave the stick connected. Free
+   swap or unlocked encrypted volumes in Disks. Fixed USB disks and internal
+   drives are excluded.
 5. Choose **Review drive** and recheck the image and drive. **Erase and write**
    destroys the target's existing partition layout and data. This is not a
    secure erase of unused space. Cancel is the default. UDisks may request
@@ -72,7 +75,7 @@ Install the resulting package with pacman only if you want system integration.
 The tests use disposable regular files. For a full image test, pass an ISO
 path to `build/writer-test` or use `--latest` to exercise the live
 download. These tests require free space for the staged image and the test
-copy. The optional `--scan` check counts eligible devices without opening
+copy. The optional `--scan` check lists removable USB drives without opening
 them for writing. Run the GUI with `--sample` for a noninteractive preview.
 
 Physical-device authorization, write and boot testing remain outstanding.

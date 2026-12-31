@@ -12,5 +12,5 @@ resources = gnome.compile_resources('crimson-gtk-resources', 'crimson-gtk/data/c
 resources += gnome.compile_resources('writer-resources', 'writer.gresource.xml')
 executable('crimson-usb-writer', model, theme, resources, 'window.vala',
   dependencies: base + [dependency('gtk4', version: '>= 4.14')], install: true)
-install_data('crimson-usb-writer.desktop', install_dir: get_option('datadir') / 'applications')
+install_data('org.redstaros.USBWriter.desktop', install_dir: get_option('datadir') / 'applications')
 install_data('crimson-usb-writer.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
