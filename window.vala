@@ -181,7 +181,7 @@ class WriterWindow : Gtk.ApplicationWindow {
             GenericArray<Target>? result = null;
             string message = "Writing replaces all partitions on the selected drive.";
             try { result = discover (job); }
-            catch (Error e) { message = "Cannot list drives. Check UDisks2. " + e.message; }
+            catch (Error e) { message = "Cannot list drives. " + e.message; }
             Idle.add (() => {
                 show_targets (result ?? new GenericArray<Target> ());
                 finish (message);
@@ -213,6 +213,9 @@ class WriterWindow : Gtk.ApplicationWindow {
 
     // Follow drives as they're plugged in, removed, mounted and unmounted.
     private async void watch_drives () {
+#if WINDOWS
+        Timeout.add_seconds (3, () => { schedule_rescan (); return Source.CONTINUE; });
+#else
         try { bus = yield Bus.get (BusType.SYSTEM); }
         catch (Error e) { return; }     // scan () reports this. Refresh still works.
         const string UDISKS = "org.freedesktop.UDisks2";
@@ -223,6 +226,7 @@ class WriterWindow : Gtk.ApplicationWindow {
         foreach (var name in new string[] { ".Filesystem", ".Block", ".Encrypted", ".Drive" })
             bus.signal_subscribe (UDISKS, "org.freedesktop.DBus.Properties", "PropertiesChanged", null, UDISKS + name,
                 DBusSignalFlags.NONE, () => schedule_rescan ());
+#endif
     }
 
     // Plugging in one stick sends many signals. Look once they've settled.

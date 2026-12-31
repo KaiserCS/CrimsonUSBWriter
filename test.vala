@@ -4,11 +4,13 @@ using Writer;
 private void quiet (string phase, double fraction) { assert (fraction >= 0 && fraction <= 1); }
 
 private void round_trip (Writer.Image image) throws Error {
-    string path;
-    int fd = FileUtils.open_tmp ("usb-writer-test-XXXXXX", out path);
-    FileUtils.unlink (path);
+    int fd = Platform.stage (Environment.get_tmp_dir ());
+    assert (fd != -1);
+    var first = new uint8[1];
     try {
+#if !WINDOWS
         assert (!matches_fd (fd, 1, 1, image.size));
+#endif
         var job = new Cancellable ();
         bool started = false;
         try { image.transfer (fd, image.size - 1, job, quiet, ref started); assert_not_reached (); }
@@ -17,15 +19,15 @@ private void round_trip (Writer.Image image) throws Error {
         stopped.cancel ();
         try { image.transfer (fd, image.size, stopped, quiet, ref started); assert_not_reached (); }
         catch (IOError.CANCELLED e) {}
-        assert (Posix.lseek (fd, 0, Posix.SEEK_END) == 0);
+        assert (Platform.read_at (fd, first, 0) == 0);
         assert (!started);
         image.transfer (fd, image.size, job, quiet, ref started);
         assert (started);
-        assert (Posix.lseek (fd, 0, Posix.SEEK_END) == image.size);
-        assert (Posix.pwrite (fd, "x", 1, 510) == 1);
+        assert (Platform.read_at (fd, first, image.size - 1) == 1 && Platform.read_at (fd, first, image.size) == 0);
+        assert (Platform.write_at (fd, { 0x78 }, 510) == 1);
         try { image.verify (fd, job, quiet); assert_not_reached (); }
         catch (IOError.INVALID_DATA e) {}
-    } finally { Posix.close (fd); }
+    } finally { Platform.close (fd); }
 }
 
 private void images () throws Error {
@@ -90,6 +92,7 @@ private void releases () throws Error {
     catch (IOError.INVALID_DATA e) {}
 }
 
+#if !WINDOWS
 private Variant props (string text) throws Error {
     return Variant.parse (VariantType.VARDICT, text, null, null);
 }
@@ -125,10 +128,13 @@ private void safeguards () throws Error {
     b.sequence = 2;
     assert (a.same (b));
 }
+#endif
 
 int main (string[] args) {
     try {
+#if !WINDOWS
         safeguards ();
+#endif
         releases ();
         images ();
         if (args.length == 2 && args[1] == "--scan") {
