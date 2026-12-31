@@ -64,17 +64,19 @@ on Windows has not been tested. The installer is not code signed, so Windows
 will warn about an unknown publisher.
 
 Build it on Linux with the tools below plus the MinGW-w64 x86_64 GCC, NSIS,
-Python 3 and Windows builds of the libraries. One source for those is conda-forge:
+Python 3.12+, curl and zstd. The first command downloads Windows builds of the
+libraries from [MSYS2](https://www.msys2.org):
 
 ```sh
-micromamba create -p ./gtk-windows --platform win-64 -c conda-forge \
-  gtk4 json-glib libsoup glib-networking librsvg
-windows/build.sh ./gtk-windows/Library build-windows
+windows/fetch-libraries.py windows-libraries
+windows/build.sh windows-libraries build-windows
 ```
 
 This creates a portable zip and a setup program in `build-windows`. Both contain
 the bundled libraries' licences and source links in `licenses`, listed in
-`THIRD-PARTY.txt`. The build stops if a library's licence can't be found. The tests are
+`THIRD-PARTY.txt`. The build stops if a library's licence can't
+be found, or if it would include Microsoft's runtime, which may not be shipped
+with a GPL program. The tests are
 `writer-test.exe` and `disk-test.exe` in `build-windows/meson`. Run them from the
 unpacked app folder so they find its libraries.
 

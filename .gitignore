@@ -1,6 +1,6 @@
 /build/
 /build-windows/
-/gtk-windows/
+/windows-libraries/
 /src/
 /pkg/
 *.pkg.tar.*
